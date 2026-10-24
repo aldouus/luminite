@@ -32,7 +32,9 @@ defmodule Luminite.OrchestratorTest do
     assert :ok = Orchestrator.await_idle("chat-42", 2_000)
 
     outbound = FakeChannel.outbound()
-    assert [%{thread_id: "chat-42", text: "patched the flaky test", direction: :outbound}] = outbound
+
+    assert [%{thread_id: "chat-42", text: "patched the flaky test", direction: :outbound}] =
+             outbound
 
     session = Orchestrator.get_session("chat-42")
     assert session.status == :awaiting_user

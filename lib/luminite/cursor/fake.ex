@@ -66,7 +66,7 @@ defmodule Luminite.Cursor.Fake do
   end
 
   @impl true
-  def send_followup(agent_id, prompt) do
+  def send_followup(agent_id, prompt, _opts \\ []) do
     ensure_started()
 
     Agent.get_and_update(__MODULE__, fn state ->

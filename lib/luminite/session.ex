@@ -16,4 +16,8 @@ defmodule Luminite.Session do
   def new(thread_id) when is_binary(thread_id) do
     %__MODULE__{thread_id: thread_id, status: :idle}
   end
+
+  @spec followup_opts(t()) :: keyword()
+  def followup_opts(%__MODULE__{status: :running}), do: [delivery: "steer"]
+  def followup_opts(%__MODULE__{}), do: []
 end

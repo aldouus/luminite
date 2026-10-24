@@ -52,7 +52,10 @@ defmodule Luminite.Channel.IMessage.WebhookTest do
   test "rejects missing webhook secret" do
     conn =
       :post
-      |> conn("/webhooks/imessage", Jason.encode!(%{"id" => "1", "chat_id" => "c", "text" => "x"}))
+      |> conn(
+        "/webhooks/imessage",
+        Jason.encode!(%{"id" => "1", "chat_id" => "c", "text" => "x"})
+      )
       |> put_req_header("content-type", "application/json")
       |> Webhook.call(@opts)
 
@@ -65,7 +68,9 @@ defmodule Luminite.Channel.IMessage.WebhookTest do
                "id" => "msg_1",
                "chat_id" => "chat_1",
                "text" => "hi",
-               "attachments" => [%{"url" => "https://cdn.example/a.png", "content_type" => "image/png"}]
+               "attachments" => [
+                 %{"url" => "https://cdn.example/a.png", "content_type" => "image/png"}
+               ]
              })
 
     assert message.id == "msg_1"

@@ -1,7 +1,16 @@
 defmodule Luminite.AgentRun do
   @moduledoc false
 
-  @type status :: :creating | :running | :finished | :error | :cancelled | :expired
+  @type status ::
+          :creating
+          | :running
+          | :waiting_for_background_work
+          | :idle
+          | :unknown
+          | :finished
+          | :error
+          | :cancelled
+          | :expired
 
   @type t :: %__MODULE__{
           id: String.t(),

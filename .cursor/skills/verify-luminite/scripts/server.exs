@@ -13,7 +13,21 @@ defmodule Luminite.Verify.Http do
       Application.put_env(:luminite, :imessage_webhook_secret, secret)
     end
 
-    Application.put_env(:luminite, :channel, FakeChannel)
+    case System.get_env("LUMINITE_CHANNEL", "fake") do
+      "imessage" ->
+        Application.put_env(:luminite, :channel, Webhook)
+        Application.put_env(:luminite, :req_module, Luminite.Verify.StubReq)
+        Application.put_env(:luminite, :linq_api_key, System.get_env("LINQ_API_KEY") || "verify-linq-key")
+
+        Application.put_env(
+          :luminite,
+          :linq_api_base,
+          System.get_env("LINQ_API_BASE") || "https://api.linqapp.com/api/partner"
+        )
+
+      _ ->
+        Application.put_env(:luminite, :channel, FakeChannel)
+    end
 
     case System.get_env("LUMINITE_CURSOR_CLIENT", "fake") do
       "http" -> Application.put_env(:luminite, :cursor_client, Luminite.Cursor.HTTP)
@@ -193,7 +207,11 @@ defmodule Luminite.Verify.Http do
       cursor_repo_ref: Application.get_env(:luminite, :cursor_repo_ref),
       cursor_api_base: Application.get_env(:luminite, :cursor_api_base),
       channel: inspect(Application.get_env(:luminite, :channel)),
-      cursor_client: inspect(Application.get_env(:luminite, :cursor_client))
+      cursor_client: inspect(Application.get_env(:luminite, :cursor_client)),
+      linq_api_key_set:
+        is_binary(Application.get_env(:luminite, :linq_api_key)) and
+          Application.get_env(:luminite, :linq_api_key) != "",
+      linq_api_base: Application.get_env(:luminite, :linq_api_base)
     })
   end
 
@@ -295,6 +313,38 @@ defmodule Luminite.Verify.Http do
     end
   end
 
+  defp dispatch(socket, "POST", "/verify/channel-send", _headers, body) do
+    with {:ok, payload} <- Jason.decode(body),
+         thread_id when is_binary(thread_id) and thread_id != "" <- Map.get(payload, "thread_id"),
+         text when is_binary(text) and text != "" <- Map.get(payload, "text") do
+      ensure_linq_stub()
+
+      case Webhook.send_message(thread_id, text) do
+        {:ok, message} ->
+          send_json(socket, 200, %{
+            ok: true,
+            message: message_json(message),
+            last_req: Application.get_env(:luminite, :verify_stub_last_req)
+          })
+
+        {:error, reason} ->
+          send_json(socket, 502, %{
+            error: inspect(reason),
+            last_req: Application.get_env(:luminite, :verify_stub_last_req)
+          })
+      end
+    else
+      _ -> send_json(socket, 422, %{error: "thread_id_text_required"})
+    end
+  end
+
+  defp dispatch(socket, "GET", "/verify/linq-last", _headers, _body) do
+    case Application.get_env(:luminite, :verify_stub_last_req) do
+      nil -> send_json(socket, 404, %{error: "no_linq_request"})
+      req -> send_json(socket, 200, req)
+    end
+  end
+
   defp dispatch(socket, "POST", "/verify/wait-idle", _headers, body) do
     with {:ok, payload} <- Jason.decode(body),
          thread_id when is_binary(thread_id) and thread_id != "" <- Map.get(payload, "thread_id") do
@@ -386,6 +436,18 @@ defmodule Luminite.Verify.Http do
     end
   end
 
+  defp ensure_linq_stub do
+    Application.put_env(:luminite, :req_module, Luminite.Verify.StubReq)
+
+    if Application.get_env(:luminite, :linq_api_key) in [nil, ""] do
+      Application.put_env(:luminite, :linq_api_key, "verify-linq-key")
+    end
+
+    if is_nil(Application.get_env(:luminite, :linq_api_base)) do
+      Application.put_env(:luminite, :linq_api_base, "https://api.linqapp.com/api/partner")
+    end
+  end
+
   defp message_json(message) do
     %{
       id: message.id,
@@ -421,6 +483,7 @@ defmodule Luminite.Verify.Http do
   defp reason_phrase(404), do: "Not Found"
   defp reason_phrase(422), do: "Unprocessable Entity"
   defp reason_phrase(500), do: "Internal Server Error"
+  defp reason_phrase(502), do: "Bad Gateway"
   defp reason_phrase(504), do: "Gateway Timeout"
   defp reason_phrase(_), do: "Unknown"
 end
@@ -430,26 +493,37 @@ defmodule Luminite.Verify.StubReq do
     recorded = %{
       method: Keyword.get(opts, :method),
       url: Keyword.get(opts, :url),
-      json: Keyword.get(opts, :json)
+      json: Keyword.get(opts, :json),
+      auth: auth_kind(Keyword.get(opts, :auth))
     }
 
     Application.put_env(:luminite, :verify_stub_last_req, recorded)
+
+    url = opts |> Keyword.get(:url, "") |> to_string()
 
     case Application.get_env(:luminite, :verify_stub_http) do
       %{"status" => status} = payload when is_integer(status) and status >= 400 ->
         {:ok, %{status: status, body: Map.get(payload, "body", %{"error" => "sk-test-secret"})}}
 
       _ ->
-        body =
-          Application.get_env(:luminite, :verify_stub_run, %{
-            "id" => "run-1",
-            "agentId" => "bc-1",
-            "status" => "FINISHED"
-          })
+        if String.contains?(url, "/v3/messages") do
+          {:ok, %{status: 202, body: %{"id" => "linq-msg-1"}}}
+        else
+          body =
+            Application.get_env(:luminite, :verify_stub_run, %{
+              "id" => "run-1",
+              "agentId" => "bc-1",
+              "status" => "FINISHED"
+            })
 
-        {:ok, %{status: 200, body: body}}
+          {:ok, %{status: 200, body: body}}
+        end
     end
   end
+
+  defp auth_kind({:bearer, _}), do: "bearer"
+  defp auth_kind({:basic, _}), do: "basic"
+  defp auth_kind(other), do: inspect(other)
 end
 
 port = String.to_integer(System.get_env("LUMINITE_PORT", "4173"))

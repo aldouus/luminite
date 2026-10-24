@@ -5,6 +5,8 @@ defmodule Luminite.Orchestrator do
 
   use GenServer
 
+  require Logger
+
   alias Luminite.AgentRun
   alias Luminite.Channel
   alias Luminite.Cursor.Client
@@ -26,7 +28,6 @@ defmodule Luminite.Orchestrator do
     name = Keyword.get(opts, :name, __MODULE__)
     GenServer.start_link(__MODULE__, opts, name: name)
   end
-
 
   @spec handle_inbound(Message.t(), GenServer.server()) :: :ok
   def handle_inbound(%Message{} = message, server \\ __MODULE__) do
@@ -64,6 +65,9 @@ defmodule Luminite.Orchestrator do
     session = Map.get(state.sessions, message.thread_id) || Session.new(message.thread_id)
 
     case dispatch(session, message, state) do
+      {:ok, session, :steered} ->
+        {:noreply, %{state | sessions: Map.put(state.sessions, message.thread_id, session)}}
+
       {:ok, session, run} ->
         sessions = Map.put(state.sessions, message.thread_id, session)
 
@@ -76,7 +80,7 @@ defmodule Luminite.Orchestrator do
         {:noreply, %{state | sessions: sessions}}
 
       {:error, reason} ->
-        _ = state.channel.send_message(message.thread_id, "luminite error: #{inspect(reason)}")
+        _ = notify(state, message.thread_id, "luminite error: #{inspect(reason)}")
         {:noreply, state}
     end
   end
@@ -92,11 +96,11 @@ defmodule Luminite.Orchestrator do
       {:ok, %AgentRun{} = run} ->
         if AgentRun.terminal?(run) do
           reply = run.result_summary || "agent finished with status #{run.status}"
-          _ = state.channel.send_message(thread_id, reply)
+          status = if notify(state, thread_id, reply) == :ok, do: :awaiting_user, else: :idle
 
           sessions =
             Map.update!(state.sessions, thread_id, fn session ->
-              %{session | status: :awaiting_user, cursor_agent_id: agent_id}
+              %{session | status: status, cursor_agent_id: agent_id}
             end)
 
           {:noreply, %{state | sessions: sessions}}
@@ -111,22 +115,28 @@ defmodule Luminite.Orchestrator do
         end
 
       {:error, reason} ->
-        _ = state.channel.send_message(thread_id, "luminite poll error: #{inspect(reason)}")
+        _ = notify(state, thread_id, "luminite poll error: #{inspect(reason)}")
 
         sessions =
           Map.update!(state.sessions, thread_id, fn session ->
-            %{session | status: :idle}
+            %{session | status: :idle, cursor_agent_id: agent_id}
           end)
 
         {:noreply, %{state | sessions: sessions}}
     end
   end
 
-  defp dispatch(%Session{status: :running, cursor_agent_id: agent_id} = session, message, state)
-       when is_binary(agent_id) do
-    case state.cursor.send_followup(agent_id, message.text) do
-      {:ok, run} ->
+  defp dispatch(%Session{cursor_agent_id: agent_id} = session, message, state)
+       when is_binary(agent_id) and agent_id != "" do
+    case state.cursor.send_followup(agent_id, message.text, Session.followup_opts(session)) do
+      {:ok, %AgentRun{} = run} ->
         {:ok, %{session | status: :running, cursor_agent_id: agent_id}, run}
+
+      {:ok, :steered} ->
+        {:ok, %{session | status: :running, cursor_agent_id: agent_id}, :steered}
+
+      {:error, {:http_error, 409, _body}} ->
+        {:ok, %{session | status: :running, cursor_agent_id: agent_id}, :steered}
 
       {:error, _} = error ->
         error
@@ -146,6 +156,17 @@ defmodule Luminite.Orchestrator do
 
       {:error, _} = error ->
         error
+    end
+  end
+
+  defp notify(state, thread_id, text) do
+    case state.channel.send_message(thread_id, text) do
+      {:ok, _} ->
+        :ok
+
+      {:error, reason} ->
+        Logger.warning("luminite send failed thread=#{thread_id} reason=#{inspect(reason)}")
+        :error
     end
   end
 

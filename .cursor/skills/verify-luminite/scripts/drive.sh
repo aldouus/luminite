@@ -32,6 +32,8 @@ Inspect / Fake control:
   cursor-start      POST /verify/cursor-start (real HTTP start_agent + Req stub)
   stub-http         POST /verify/stub-http (next HTTP response, for T-36)
   inject-poll       POST /verify/inject-poll (stale run id, for T-31)
+  channel-send      POST /verify/channel-send (real Webhook.send_message + Req stub)
+  linq-last         GET  /verify/linq-last (last stubbed HTTP request)
   reset             POST /verify/reset
 
 Offline / product:
@@ -243,6 +245,12 @@ print(json.dumps({"statuses": items}))' "${status_csv}" "${result_csv}")"
   inject-poll)
     record POST "${BASE}/verify/inject-poll" "$(python3 -c 'import json,sys; print(json.dumps({"thread_id":sys.argv[1],"run_id":sys.argv[2],"agent_id":sys.argv[3]}))' "${chat}" "${run_id}" "${agent_id}")" ""
     ;;
+  channel-send)
+    record POST "${BASE}/verify/channel-send" "$(python3 -c 'import json,sys; print(json.dumps({"thread_id":sys.argv[1],"text":sys.argv[2]}))' "${chat}" "${text}")" ""
+    ;;
+  linq-last)
+    record GET "${BASE}/verify/linq-last" "" ""
+    ;;
   reset)
     record POST "${BASE}/verify/reset" "{}" ""
     ;;
@@ -278,12 +286,12 @@ raise SystemExit(0 if bound else 1)" "${PORT}"; then
   runtime-config)
     cd "${ROOT}"
     MIX_ENV="${MIX_ENV:-dev}" mix run --no-start -e '
-      keys = [:cursor_api_key, :imessage_webhook_secret, :cursor_repo_url, :cursor_repo_ref, :cursor_api_base, :channel, :cursor_client]
+      keys = [:cursor_api_key, :imessage_webhook_secret, :cursor_repo_url, :cursor_repo_ref, :cursor_api_base, :channel, :cursor_client, :linq_api_key, :linq_api_base]
       Enum.each(keys, fn key ->
         value = Application.get_env(:luminite, key)
         shown =
           cond do
-            key in [:cursor_api_key, :imessage_webhook_secret] ->
+            key in [:cursor_api_key, :imessage_webhook_secret, :linq_api_key] ->
               if is_binary(value) and value != "", do: "set", else: inspect(value)
             true ->
               inspect(value)
