@@ -22,7 +22,11 @@ if [[ -f "${RUN_DIR}/pid" ]]; then
   fi
 fi
 
-if command -v ss >/dev/null 2>&1 && ss -ltn | grep -qE "127\\.0\\.0\\.1:${PORT}|0\\.0\\.0\\.0:${PORT}|\\*:${PORT}"; then
+if python3 -c "import socket,sys
+s=socket.socket(); s.settimeout(0.2)
+bound = s.connect_ex(('127.0.0.1', int(sys.argv[1]))) == 0
+s.close()
+raise SystemExit(0 if bound else 1)" "${PORT}"; then
   echo "refusing to launch: port ${PORT} is already bound" >&2
   exit 1
 fi
