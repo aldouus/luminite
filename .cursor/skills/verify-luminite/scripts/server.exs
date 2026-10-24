@@ -198,6 +198,7 @@ defmodule Luminite.Verify.Http do
     Agent.update(__MODULE__.Inbox, fn _ -> nil end)
     Application.put_env(:luminite, :verify_stub_http, nil)
     Application.put_env(:luminite, :verify_stub_last_req, nil)
+    Application.put_env(:luminite, :verify_stub_linq_reqs, [])
     send_json(socket, 200, %{ok: true})
   end
 
@@ -351,9 +352,14 @@ defmodule Luminite.Verify.Http do
   end
 
   defp dispatch(socket, "GET", "/verify/linq-last", _headers, _body) do
+    reqs = Application.get_env(:luminite, :verify_stub_linq_reqs) || []
+
     case Application.get_env(:luminite, :verify_stub_last_req) do
-      nil -> send_json(socket, 404, %{error: "no_linq_request"})
-      req -> send_json(socket, 200, req)
+      nil when reqs == [] ->
+        send_json(socket, 404, %{error: "no_linq_request"})
+
+      req ->
+        send_json(socket, 200, %{last: req, reqs: reqs})
     end
   end
 
@@ -512,6 +518,11 @@ defmodule Luminite.Verify.StubReq do
     Application.put_env(:luminite, :verify_stub_last_req, recorded)
 
     url = opts |> Keyword.get(:url, "") |> to_string()
+
+    if String.contains?(url, "/v3/chats/") do
+      prev = Application.get_env(:luminite, :verify_stub_linq_reqs) || []
+      Application.put_env(:luminite, :verify_stub_linq_reqs, prev ++ [recorded])
+    end
 
     case Application.get_env(:luminite, :verify_stub_http) do
       %{"status" => status} = payload when is_integer(status) and status >= 400 ->

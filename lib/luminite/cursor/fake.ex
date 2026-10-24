@@ -8,7 +8,10 @@ defmodule Luminite.Cursor.Fake do
   alias Luminite.AgentRun
 
   def start_link(_opts \\ []) do
-    Agent.start_link(fn -> %{seq: 0, runs: %{}, scripts: %{}, latest: %{}} end, name: __MODULE__)
+    Agent.start_link(
+      fn -> %{seq: 0, runs: %{}, scripts: %{}, latest: %{}, next_followups: []} end,
+      name: __MODULE__
+    )
   end
 
   @doc """
@@ -71,9 +74,9 @@ defmodule Luminite.Cursor.Fake do
     ensure_started()
 
     Agent.get_and_update(__MODULE__, fn state ->
-      case Map.get(state, :next_followup) do
-        {:error, reason} ->
-          {{:error, reason}, Map.delete(state, :next_followup)}
+      case Map.get(state, :next_followups, []) do
+        [reason | rest] ->
+          {{:error, reason}, Map.put(state, :next_followups, rest)}
 
         _ ->
           {_agent_id, run_id, state} = next_ids(state, agent_id)
@@ -122,13 +125,19 @@ defmodule Luminite.Cursor.Fake do
   @spec fail_next_followup(term()) :: :ok
   def fail_next_followup(reason) do
     ensure_started()
-    Agent.update(__MODULE__, &Map.put(&1, :next_followup, {:error, reason}))
+
+    Agent.update(__MODULE__, fn state ->
+      Map.update(state, :next_followups, [reason], &(&1 ++ [reason]))
+    end)
   end
 
   @spec reset() :: :ok
   def reset do
     ensure_started()
-    Agent.update(__MODULE__, fn _ -> %{seq: 0, runs: %{}, scripts: %{}, latest: %{}} end)
+
+    Agent.update(__MODULE__, fn _ ->
+      %{seq: 0, runs: %{}, scripts: %{}, latest: %{}, next_followups: []}
+    end)
   end
 
   defp next_ids(state, agent_id \\ nil) do
