@@ -14,7 +14,11 @@ defmodule Luminite.Verify.Http do
     end
 
     Application.put_env(:luminite, :channel, FakeChannel)
-    Application.put_env(:luminite, :cursor_client, FakeCursor)
+
+    case System.get_env("LUMINITE_CURSOR_CLIENT", "fake") do
+      "http" -> Application.put_env(:luminite, :cursor_client, Luminite.Cursor.HTTP)
+      _ -> Application.put_env(:luminite, :cursor_client, FakeCursor)
+    end
 
     {:ok, _} = Agent.start_link(fn -> nil end, name: __MODULE__.Inbox)
 
@@ -72,18 +76,16 @@ defmodule Luminite.Verify.Http do
   end
 
   defp dispatch(socket, "POST", "/webhooks/imessage", headers, body) do
-    secret = header(headers, "x-imessage-webhook-secret")
+    conn =
+      Enum.reduce(headers, Plug.Test.conn(:post, "/webhooks/imessage", body), fn {name, value}, acc ->
+        Plug.Conn.put_req_header(acc, name, value)
+      end)
 
     conn =
-      :post
-      |> Plug.Test.conn("/webhooks/imessage", body)
-      |> Plug.Conn.put_req_header("content-type", "application/json")
-
-    conn =
-      if is_binary(secret) do
-        Plug.Conn.put_req_header(conn, "x-imessage-webhook-secret", secret)
-      else
+      if header(headers, "content-type") do
         conn
+      else
+        Plug.Conn.put_req_header(conn, "content-type", "application/json")
       end
 
     opts = Webhook.init([])
@@ -173,6 +175,120 @@ defmodule Luminite.Verify.Http do
     send_json(socket, 200, %{ok: true})
   end
 
+  defp dispatch(socket, "GET", "/verify/config", _headers, _body) do
+    key = Application.get_env(:luminite, :cursor_api_key)
+    secret = Application.get_env(:luminite, :imessage_webhook_secret)
+
+    send_json(socket, 200, %{
+      env: Mix.env(),
+      cursor_api_key_set: is_binary(key) and key != "",
+      webhook_secret_set: is_binary(secret) and secret != "",
+      cursor_repo_url: Application.get_env(:luminite, :cursor_repo_url),
+      cursor_repo_ref: Application.get_env(:luminite, :cursor_repo_ref),
+      cursor_api_base: Application.get_env(:luminite, :cursor_api_base),
+      channel: inspect(Application.get_env(:luminite, :channel)),
+      cursor_client: inspect(Application.get_env(:luminite, :cursor_client))
+    })
+  end
+
+  defp dispatch(socket, "POST", "/verify/cursor-status", _headers, body) do
+    with {:ok, payload} <- Jason.decode(body),
+         status when is_binary(status) <- Map.get(payload, "status") do
+      run =
+        %{
+          "id" => Map.get(payload, "id", "run-1"),
+          "agentId" => Map.get(payload, "agentId", "bc-1"),
+          "status" => status,
+          "result" => Map.get(payload, "result", "done"),
+          "prUrl" => Map.get(payload, "prUrl", "https://github.com/example/luminite-target/pull/9")
+        }
+
+      ensure_http_stub()
+      Application.put_env(:luminite, :verify_stub_run, run)
+      Application.put_env(:luminite, :verify_stub_http, nil)
+
+      case Luminite.Cursor.HTTP.get_status(run["agentId"], run["id"]) do
+        {:ok, mapped} ->
+          send_json(socket, 200, %{
+            status: mapped.status,
+            result_summary: mapped.result_summary,
+            terminal: Luminite.AgentRun.terminal?(mapped),
+            dropped_pr_url: Map.get(run, "prUrl")
+          })
+
+        {:error, reason} ->
+          send_json(socket, 500, %{error: inspect(reason)})
+      end
+    else
+      _ -> send_json(socket, 422, %{error: "status_required"})
+    end
+  end
+
+  defp dispatch(socket, "POST", "/verify/cursor-start", _headers, body) do
+    payload =
+      case Jason.decode(body) do
+        {:ok, map} -> map
+        _ -> %{}
+      end
+
+    ensure_http_stub()
+    Application.put_env(:luminite, :verify_stub_http, nil)
+    Application.put_env(:luminite, :verify_stub_run, %{
+      "agent" => %{"id" => "bc-stub-1"},
+      "run" => %{
+        "id" => "run-stub-1",
+        "agentId" => "bc-stub-1",
+        "status" => "CREATING",
+        "result" => nil
+      }
+    })
+
+    opts = [
+      prompt: Map.get(payload, "prompt", "fix the flaky test"),
+      repo_url:
+        Map.get(payload, "repo_url") ||
+          Application.get_env(:luminite, :cursor_repo_url),
+      repo_ref: Map.get(payload, "repo_ref") || Application.get_env(:luminite, :cursor_repo_ref, "main")
+    ]
+
+    case Luminite.Cursor.HTTP.start_agent(opts) do
+      {:ok, %{agent_id: agent_id, run: run}} ->
+        send_json(socket, 200, %{
+          agent_id: agent_id,
+          run_status: run.status,
+          last_req: Application.get_env(:luminite, :verify_stub_last_req)
+        })
+
+      {:error, reason} ->
+        send_json(socket, 500, %{
+          error: inspect(reason),
+          last_req: Application.get_env(:luminite, :verify_stub_last_req)
+        })
+    end
+  end
+
+  defp dispatch(socket, "POST", "/verify/stub-http", _headers, body) do
+    with {:ok, payload} <- Jason.decode(body) do
+      ensure_http_stub()
+      Application.put_env(:luminite, :verify_stub_http, payload)
+      send_json(socket, 200, %{ok: true})
+    else
+      _ -> send_json(socket, 422, %{error: "json_required"})
+    end
+  end
+
+  defp dispatch(socket, "POST", "/verify/inject-poll", _headers, body) do
+    with {:ok, payload} <- Jason.decode(body),
+         thread_id when is_binary(thread_id) and thread_id != "" <- Map.get(payload, "thread_id"),
+         run_id when is_binary(run_id) and run_id != "" <- Map.get(payload, "run_id"),
+         agent_id when is_binary(agent_id) and agent_id != "" <- Map.get(payload, "agent_id") do
+      send(Orchestrator, {:poll, thread_id, run_id, agent_id})
+      send_json(socket, 200, %{ok: true, thread_id: thread_id, run_id: run_id, agent_id: agent_id})
+    else
+      _ -> send_json(socket, 422, %{error: "thread_id_run_id_agent_id_required"})
+    end
+  end
+
   defp dispatch(socket, "POST", "/verify/wait-idle", _headers, body) do
     with {:ok, payload} <- Jason.decode(body),
          thread_id when is_binary(thread_id) and thread_id != "" <- Map.get(payload, "thread_id") do
@@ -252,6 +368,18 @@ defmodule Luminite.Verify.Http do
 
   defp header(headers, name), do: Map.get(headers, name)
 
+  defp ensure_http_stub do
+    Application.put_env(:luminite, :req_module, Luminite.Verify.StubReq)
+
+    if is_nil(Application.get_env(:luminite, :cursor_api_key)) do
+      Application.put_env(:luminite, :cursor_api_key, "verify-stub-key")
+    end
+
+    if is_nil(Application.get_env(:luminite, :cursor_api_base)) do
+      Application.put_env(:luminite, :cursor_api_base, "https://api.cursor.com")
+    end
+  end
+
   defp message_json(message) do
     %{
       id: message.id,
@@ -289,6 +417,33 @@ defmodule Luminite.Verify.Http do
   defp reason_phrase(500), do: "Internal Server Error"
   defp reason_phrase(504), do: "Gateway Timeout"
   defp reason_phrase(_), do: "Unknown"
+end
+
+defmodule Luminite.Verify.StubReq do
+  def request(opts) do
+    recorded = %{
+      method: Keyword.get(opts, :method),
+      url: Keyword.get(opts, :url),
+      json: Keyword.get(opts, :json)
+    }
+
+    Application.put_env(:luminite, :verify_stub_last_req, recorded)
+
+    case Application.get_env(:luminite, :verify_stub_http) do
+      %{"status" => status} = payload when is_integer(status) and status >= 400 ->
+        {:ok, %{status: status, body: Map.get(payload, "body", %{"error" => "sk-test-secret"})}}
+
+      _ ->
+        body =
+          Application.get_env(:luminite, :verify_stub_run, %{
+            "id" => "run-1",
+            "agentId" => "bc-1",
+            "status" => "FINISHED"
+          })
+
+        {:ok, %{status: 200, body: body}}
+    end
+  end
 end
 
 port = String.to_integer(System.get_env("LUMINITE_PORT", "4173"))

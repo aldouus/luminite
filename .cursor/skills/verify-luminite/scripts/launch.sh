@@ -34,10 +34,11 @@ fi
 : > "${RUN_DIR}/server.log"
 rm -f "${RUN_DIR}/ready"
 
-export MIX_ENV=test
+export MIX_ENV="${MIX_ENV:-test}"
 export IMESSAGE_WEBHOOK_SECRET="${SECRET}"
 export LUMINITE_PORT="${PORT}"
 export LUMINITE_READY_FILE="${RUN_DIR}/ready"
+export LUMINITE_CURSOR_CLIENT="${LUMINITE_CURSOR_CLIENT:-fake}"
 
 setsid nohup mix run --no-halt .cursor/skills/verify-luminite/scripts/server.exs \
   >>"${RUN_DIR}/server.log" 2>&1 < /dev/null &
