@@ -76,9 +76,15 @@ defmodule Luminite.Verify.Http do
   end
 
   defp dispatch(socket, "POST", "/webhooks/imessage", headers, body) do
+    conn = %{Plug.Test.conn(:post, "/webhooks/imessage", body) | host: "127.0.0.1"}
+
     conn =
-      Enum.reduce(headers, Plug.Test.conn(:post, "/webhooks/imessage", body), fn {name, value}, acc ->
-        Plug.Conn.put_req_header(acc, name, value)
+      Enum.reduce(headers, conn, fn {name, value}, acc ->
+        if name in ["host", "content-length"] do
+          acc
+        else
+          Plug.Conn.put_req_header(acc, name, value)
+        end
       end)
 
     conn =
