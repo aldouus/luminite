@@ -5,17 +5,15 @@ defmodule Luminite.Channel do
 
   alias Luminite.Message
 
-  @callback send_message(thread_id :: String.t(), text :: String.t()) ::
+  @callback send_message(thread_id :: String.t(), text :: String.t(), opts :: keyword()) ::
               {:ok, Message.t()} | {:error, term()}
 
   @callback parse_inbound(payload :: map()) :: {:ok, Message.t()} | {:error, term()}
 
   @optional_callbacks parse_inbound: 1
 
-  @spec send_message(String.t(), String.t()) :: {:ok, Message.t()} | {:error, term()}
-  def send_message(thread_id, text) do
-    impl().send_message(thread_id, text)
-  end
+  @spec send_message(String.t(), String.t(), keyword()) :: {:ok, Message.t()} | {:error, term()}
+  def send_message(thread_id, text, opts \\ []), do: impl().send_message(thread_id, text, opts)
 
   @spec parse_inbound(map()) :: {:ok, Message.t()} | {:error, term()}
   def parse_inbound(payload) do

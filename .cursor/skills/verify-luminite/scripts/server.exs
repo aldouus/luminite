@@ -167,7 +167,11 @@ defmodule Luminite.Verify.Http do
         send_json(socket, 200, %{
           thread_id: session.thread_id,
           status: session.status,
-          cursor_agent_id: session.cursor_agent_id
+          cursor_agent_id: session.cursor_agent_id,
+          current_run_id: session.current_run_id,
+          queued: session.queued,
+          pending_prompt: session.pending_prompt,
+          pending_reply: session.pending_reply
         })
     end
   end
@@ -192,6 +196,13 @@ defmodule Luminite.Verify.Http do
     FakeChannel.reset()
     FakeCursor.reset()
     Agent.update(__MODULE__.Inbox, fn _ -> nil end)
+    Application.put_env(:luminite, :verify_stub_http, nil)
+    Application.put_env(:luminite, :verify_stub_last_req, nil)
+    send_json(socket, 200, %{ok: true})
+  end
+
+  defp dispatch(socket, "POST", "/verify/followup-busy", _headers, _body) do
+    :ok = FakeCursor.fail_next_followup({:http_error, 409, %{"code" => "agent_busy"}})
     send_json(socket, 200, %{ok: true})
   end
 
@@ -318,8 +329,9 @@ defmodule Luminite.Verify.Http do
          thread_id when is_binary(thread_id) and thread_id != "" <- Map.get(payload, "thread_id"),
          text when is_binary(text) and text != "" <- Map.get(payload, "text") do
       ensure_linq_stub()
+      run_id = Map.get(payload, "run_id") || "run-verify"
 
-      case Webhook.send_message(thread_id, text) do
+      case Webhook.send_message(thread_id, text, run_id: run_id) do
         {:ok, message} ->
           send_json(socket, 200, %{
             ok: true,
@@ -506,17 +518,22 @@ defmodule Luminite.Verify.StubReq do
         {:ok, %{status: status, body: Map.get(payload, "body", %{"error" => "sk-test-secret"})}}
 
       _ ->
-        if String.contains?(url, "/v3/messages") do
-          {:ok, %{status: 202, body: %{"id" => "linq-msg-1"}}}
-        else
-          body =
-            Application.get_env(:luminite, :verify_stub_run, %{
-              "id" => "run-1",
-              "agentId" => "bc-1",
-              "status" => "FINISHED"
-            })
+        cond do
+          String.contains?(url, "/v3/chats/") and String.contains?(url, "/messages") ->
+            {:ok, %{status: 202, body: %{"id" => "linq-msg-1"}}}
 
-          {:ok, %{status: 200, body: body}}
+          String.contains?(url, "/v3/messages") ->
+            {:ok, %{status: 404, body: %{"error" => "wrong_path"}}}
+
+          true ->
+            body =
+              Application.get_env(:luminite, :verify_stub_run, %{
+                "id" => "run-1",
+                "agentId" => "bc-1",
+                "status" => "FINISHED"
+              })
+
+            {:ok, %{status: 200, body: body}}
         end
     end
   end

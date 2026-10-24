@@ -33,4 +33,8 @@ defmodule Luminite.AgentRun do
   def terminal?(%__MODULE__{status: status}), do: terminal?(status)
   def terminal?(status) when status in @terminal, do: true
   def terminal?(_), do: false
+
+  @spec reply_text(t()) :: String.t()
+  def reply_text(%__MODULE__{result_summary: text}) when is_binary(text) and text != "", do: text
+  def reply_text(%__MODULE__{status: status}), do: "agent finished with status #{status}"
 end

@@ -51,8 +51,29 @@ defmodule Luminite.Cursor.HTTP do
       end
 
     case request(:post, "/v1/agents/#{agent_id}/runs", json: body) do
-      {:ok, %{"run" => run}} -> {:ok, to_run(run, prompt)}
-      {:ok, %{"delivery" => _delivery}} -> {:ok, :steered}
+      {:ok, %{"run" => run}} ->
+        {:ok, to_run(run, prompt)}
+
+      {:ok, %{"delivery" => "queued"}} ->
+        {:ok, :queued}
+
+      {:ok, %{"delivery" => "steered"} = body} ->
+        {:ok, {:steered, body["runId"] || body["run_id"]}}
+
+      {:ok, other} ->
+        {:error, {:unexpected_response, other}}
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  @impl true
+  def latest_run(agent_id) do
+    case request(:get, "/v1/agents/#{agent_id}/runs", params: [limit: 1]) do
+      {:ok, %{"items" => [run | _]}} when is_map(run) -> {:ok, to_run(run, "")}
+      {:ok, %{"runs" => [run | _]}} when is_map(run) -> {:ok, to_run(run, "")}
+      {:ok, [run | _]} when is_map(run) -> {:ok, to_run(run, "")}
       {:ok, other} -> {:error, {:unexpected_response, other}}
       {:error, _} = error -> error
     end
@@ -100,8 +121,8 @@ defmodule Luminite.Cursor.HTTP do
   defp status_atom("CANCELLED"), do: :cancelled
   defp status_atom("EXPIRED"), do: :expired
 
-  defp status_atom(other) do
-    Logger.warning("luminite unknown cursor run status: #{inspect(other)}")
+  defp status_atom(_other) do
+    Logger.warning("luminite unknown cursor run status")
     :unknown
   end
 end

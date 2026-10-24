@@ -32,6 +32,7 @@ Inspect / Fake control:
   cursor-start      POST /verify/cursor-start (real HTTP start_agent + Req stub)
   stub-http         POST /verify/stub-http (next HTTP response, for T-36)
   inject-poll       POST /verify/inject-poll (stale run id, for T-31)
+  followup-busy     POST /verify/followup-busy (next Fake follow-up is 409)
   channel-send      POST /verify/channel-send (real Webhook.send_message + Req stub)
   linq-last         GET  /verify/linq-last (last stubbed HTTP request)
   reset             POST /verify/reset
@@ -244,6 +245,9 @@ print(json.dumps({"statuses": items}))' "${status_csv}" "${result_csv}")"
     ;;
   inject-poll)
     record POST "${BASE}/verify/inject-poll" "$(python3 -c 'import json,sys; print(json.dumps({"thread_id":sys.argv[1],"run_id":sys.argv[2],"agent_id":sys.argv[3]}))' "${chat}" "${run_id}" "${agent_id}")" ""
+    ;;
+  followup-busy)
+    record POST "${BASE}/verify/followup-busy" "{}" ""
     ;;
   channel-send)
     record POST "${BASE}/verify/channel-send" "$(python3 -c 'import json,sys; print(json.dumps({"thread_id":sys.argv[1],"text":sys.argv[2]}))' "${chat}" "${text}")" ""

@@ -1,10 +1,80 @@
 defmodule Luminite.OrchestratorTest do
   use ExUnit.Case, async: false
 
+  alias Luminite.AgentRun
   alias Luminite.Channel.Fake, as: FakeChannel
   alias Luminite.Cursor.Fake, as: FakeCursor
   alias Luminite.Message
   alias Luminite.Orchestrator
+
+  defmodule StaleBusyCursor do
+    def start_agent(opts) do
+      {:ok,
+       %{
+         agent_id: "bc-1",
+         run: %AgentRun{
+           id: "run-1",
+           cursor_agent_id: "bc-1",
+           prompt: opts[:prompt],
+           status: :running
+         }
+       }}
+    end
+
+    def get_status(_agent, "run-stale") do
+      {:ok,
+       %AgentRun{
+         id: "run-stale",
+         cursor_agent_id: "bc-1",
+         prompt: "",
+         status: :finished,
+         result_summary: "stale result"
+       }}
+    end
+
+    def get_status(_agent, "run-1") do
+      {:ok, %AgentRun{id: "run-1", cursor_agent_id: "bc-1", prompt: "", status: :running}}
+    end
+
+    def send_followup(_agent, _prompt, _opts) do
+      {:error, {:http_error, 409, %{"code" => "agent_busy"}}}
+    end
+
+    def latest_run(_), do: {:error, :not_found}
+  end
+
+  defmodule IdleBusyCursor do
+    def start_agent(opts) do
+      {:ok,
+       %{
+         agent_id: "bc-2",
+         run: %AgentRun{
+           id: "run-done",
+           cursor_agent_id: "bc-2",
+           prompt: opts[:prompt],
+           status: :finished,
+           result_summary: "done"
+         }
+       }}
+    end
+
+    def get_status(_agent, "run-done") do
+      {:ok,
+       %AgentRun{
+         id: "run-done",
+         cursor_agent_id: "bc-2",
+         prompt: "",
+         status: :finished,
+         result_summary: "done"
+       }}
+    end
+
+    def send_followup(_agent, _prompt, _opts) do
+      {:error, {:http_error, 409, %{"code" => "agent_busy"}}}
+    end
+
+    def latest_run(_), do: {:error, :not_found}
+  end
 
   setup do
     FakeChannel.reset()
@@ -86,5 +156,99 @@ defmodule Luminite.OrchestratorTest do
     session = Orchestrator.get_session("chat-follow", orch)
     assert session.cursor_agent_id == agent_id
     assert Enum.any?(FakeChannel.outbound(), &(&1.text == "followup complete"))
+  end
+
+  test "stale poll is ignored and 409 never leaves running without a poll" do
+    {:ok, orch} =
+      start_supervised(
+        {Orchestrator,
+         name: :luminite_orch_stale,
+         channel: FakeChannel,
+         cursor: StaleBusyCursor,
+         poll_interval_ms: 20}
+      )
+
+    first =
+      Message.new(
+        id: "msg-s",
+        direction: :inbound,
+        thread_id: "chat-stale",
+        text: "start",
+        inserted_at: DateTime.utc_now() |> DateTime.truncate(:second)
+      )
+
+    :ok = Orchestrator.handle_inbound(first, orch)
+    Process.sleep(15)
+
+    session = Orchestrator.get_session("chat-stale", orch)
+    assert session.status == :running
+    assert session.current_run_id == "run-1"
+
+    send(orch, {:poll, "chat-stale", "run-stale", "bc-1"})
+    Process.sleep(15)
+
+    refute Enum.any?(FakeChannel.outbound(), &(&1.text == "stale result"))
+    session = Orchestrator.get_session("chat-stale", orch)
+    assert session.status == :running
+    assert session.current_run_id == "run-1"
+
+    second =
+      Message.new(
+        id: "msg-busy",
+        direction: :inbound,
+        thread_id: "chat-stale",
+        text: "nudge",
+        inserted_at: DateTime.utc_now() |> DateTime.truncate(:second)
+      )
+
+    :ok = Orchestrator.handle_inbound(second, orch)
+    Process.sleep(15)
+
+    session = Orchestrator.get_session("chat-stale", orch)
+    assert session.status == :running
+    assert session.current_run_id == "run-1"
+    assert session.pending_prompt == "nudge"
+    refute Enum.any?(FakeChannel.outbound(), &String.contains?(&1.text, "409"))
+
+    {:ok, orch2} =
+      start_supervised(
+        {Orchestrator,
+         name: :luminite_orch_idle_busy,
+         channel: FakeChannel,
+         cursor: IdleBusyCursor,
+         poll_interval_ms: 5}
+      )
+
+    done =
+      Message.new(
+        id: "msg-d",
+        direction: :inbound,
+        thread_id: "chat-idle-busy",
+        text: "first",
+        inserted_at: DateTime.utc_now() |> DateTime.truncate(:second)
+      )
+
+    :ok = Orchestrator.handle_inbound(done, orch2)
+    assert :ok = Orchestrator.await_idle("chat-idle-busy", 2_000, orch2)
+
+    session = Orchestrator.get_session("chat-idle-busy", orch2)
+    assert session.status == :awaiting_user
+    assert session.current_run_id == nil
+
+    nudge =
+      Message.new(
+        id: "msg-n",
+        direction: :inbound,
+        thread_id: "chat-idle-busy",
+        text: "again",
+        inserted_at: DateTime.utc_now() |> DateTime.truncate(:second)
+      )
+
+    :ok = Orchestrator.handle_inbound(nudge, orch2)
+    Process.sleep(20)
+
+    session = Orchestrator.get_session("chat-idle-busy", orch2)
+    assert session.status == :idle
+    assert session.current_run_id == nil
   end
 end

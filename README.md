@@ -9,7 +9,7 @@ No Slack, web chat, or Google/GitHub connectors. The coding loop is always Curso
 1. Provider POSTs Linq-class JSON to `Luminite.Channel.IMessage.Webhook`
 2. `Luminite.Orchestrator` starts a Cursor agent (or sends a follow-up if the thread is already `:running`)
 3. Orchestrator polls run status until terminal
-4. Reply text is sent via the configured `Luminite.Channel` (`Fake` in tests; `Luminite.Channel.IMessage.Webhook` → Linq `POST /v3/messages` in dev/prod)
+4. Reply text is sent via the configured `Luminite.Channel` (`Fake` in tests; `Luminite.Channel.IMessage.Webhook` → Linq `POST /v3/chats/{chatId}/messages` in dev/prod)
 
 ## Setup
 
@@ -29,7 +29,7 @@ mix test
 |---|---|---|
 | `CURSOR_API_KEY` | yes (runtime) | Cursor user/service API key (Basic auth username) |
 | `IMESSAGE_WEBHOOK_SECRET` | yes (runtime) | Shared secret; must match header `x-imessage-webhook-secret` |
-| `LINQ_API_KEY` | yes (runtime send) | Linq bearer token for `POST /v3/messages` |
+| `LINQ_API_KEY` | yes (runtime send) | Linq bearer token for `POST /v3/chats/{chatId}/messages` |
 | `CURSOR_REPO_URL` | no | Default repo for new agents (`https://github.com/org/repo`) |
 | `CURSOR_REPO_REF` | no | Starting ref (default `main`) |
 | `CURSOR_API_BASE` | no | Default `https://api.cursor.com` |

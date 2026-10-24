@@ -29,13 +29,20 @@ defmodule Luminite.Channel.IMessage.Webhook do
   end
 
   @impl Luminite.Channel
-  def send_message(thread_id, text) when is_binary(thread_id) and is_binary(text) do
+  def send_message(thread_id, text, opts \\ [])
+      when is_binary(thread_id) and is_binary(text) do
+    run_id = Keyword.get(opts, :run_id)
+
     body = %{
-      chat_id: thread_id,
-      message: %{parts: [%{type: "text", value: text}]}
+      message: %{
+        parts: [%{type: "text", value: text}],
+        idempotency_key: idempotency_key(run_id)
+      }
     }
 
-    case request(:post, "/v3/messages", json: body) do
+    path = "/v3/chats/#{URI.encode(thread_id)}/messages"
+
+    case request(:post, path, json: body) do
       {:ok, _response} ->
         {:ok,
          Message.new(
@@ -192,6 +199,9 @@ defmodule Luminite.Channel.IMessage.Webhook do
   end
 
   defp parse_timestamp(_), do: DateTime.utc_now() |> DateTime.truncate(:second)
+
+  defp idempotency_key(run_id) when is_binary(run_id) and run_id != "", do: run_id
+  defp idempotency_key(_), do: "luminite"
 
   defp request(method, path, opts) do
     api_key = Application.get_env(:luminite, :linq_api_key)

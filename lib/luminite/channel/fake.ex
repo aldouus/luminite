@@ -12,7 +12,7 @@ defmodule Luminite.Channel.Fake do
   end
 
   @impl true
-  def send_message(thread_id, text) do
+  def send_message(thread_id, text, _opts \\ []) do
     message =
       Message.new(
         id: "out-" <> Integer.to_string(System.unique_integer([:positive])),
