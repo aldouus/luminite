@@ -16,6 +16,7 @@ defmodule Luminite.Channel.IMessage.WebhookTest do
   setup do
     FakeChannel.reset()
     FakeCursor.reset()
+    Luminite.Ingress.Seen.reset()
 
     FakeCursor.script_next_run([{:finished, "webhook-driven result"}])
     :ok
@@ -31,11 +32,14 @@ defmodule Luminite.Channel.IMessage.WebhookTest do
       "attachments" => []
     }
 
+    body = Jason.encode!(payload)
+    ts = Integer.to_string(System.system_time(:second))
+
     conn =
       :post
-      |> conn("/webhooks/imessage", Jason.encode!(payload))
+      |> conn("/webhooks/imessage", body)
       |> put_req_header("content-type", "application/json")
-      |> put_req_header("x-imessage-webhook-secret", "test-webhook-secret")
+      |> sign(body, "msg_abc", ts)
       |> Webhook.call(@opts)
 
     assert conn.status == 202
@@ -60,6 +64,48 @@ defmodule Luminite.Channel.IMessage.WebhookTest do
       |> Webhook.call(@opts)
 
     assert conn.status == 401
+  end
+
+  test "replay of the same body does not start another agent" do
+    payload = %{
+      "id" => "msg_replay",
+      "chat_id" => "chat_replay",
+      "from" => "+15551234567",
+      "text" => "once"
+    }
+
+    body = Jason.encode!(payload)
+    ts = Integer.to_string(System.system_time(:second))
+
+    post = fn ->
+      :post
+      |> conn("/webhooks/imessage", body)
+      |> put_req_header("content-type", "application/json")
+      |> sign(body, "evt_replay", ts)
+      |> Webhook.call(@opts)
+    end
+
+    first = post.()
+    assert first.status == 202
+    assert :ok = Orchestrator.await_idle("chat_replay", 2_000)
+    assert length(FakeChannel.outbound()) == 1
+
+    second = post.()
+    assert second.status == 200
+    assert second.resp_body =~ "duplicate"
+    Process.sleep(30)
+    assert length(FakeChannel.outbound()) == 1
+  end
+
+  defp sign(conn, body, id, ts) do
+    mac =
+      :crypto.mac(:hmac, :sha256, "test-webhook-secret", id <> "." <> ts <> "." <> body)
+      |> Base.encode64()
+
+    conn
+    |> put_req_header("webhook-id", id)
+    |> put_req_header("webhook-timestamp", ts)
+    |> put_req_header("webhook-signature", "v1," <> mac)
   end
 
   test "normalize/1 maps Linq-class JSON into Message" do

@@ -22,6 +22,7 @@ defmodule Luminite.MixProject do
     [
       {:req, "~> 0.5"},
       {:plug, "~> 1.16"},
+      {:bandit, "~> 1.6"},
       {:jason, "~> 1.4"}
     ]
   end

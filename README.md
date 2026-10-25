@@ -28,7 +28,9 @@ mix test
 | Variable | Required | Purpose |
 |---|---|---|
 | `CURSOR_API_KEY` | yes (runtime) | Cursor user/service API key (Basic auth username) |
-| `IMESSAGE_WEBHOOK_SECRET` | yes (runtime) | Shared secret; must match header `x-imessage-webhook-secret` |
+| `PORT` | no | HTTP listen port (default `4000`) |
+| `IMESSAGE_WEBHOOK_SECRET` | yes (runtime) | Linq signing secret (`whsec_…` or raw). HMAC over the raw body |
+| `LUMINITE_ALLOWED_SENDERS` | yes in prod | Comma-separated handles allowed to start an agent. Unset in prod denies every sender |
 | `LINQ_API_KEY` | yes (runtime send) | Linq bearer token for `POST /v3/chats/{chatId}/messages` |
 | `CURSOR_REPO_URL` | no | Default repo for new agents (`https://github.com/org/repo`) |
 | `CURSOR_REPO_REF` | no | Starting ref (default `main`) |
@@ -54,15 +56,13 @@ Config is loaded from `config/runtime.exs` outside test. Tests use fakes (`Lumin
 }
 ```
 
-Header: `x-imessage-webhook-secret: <IMESSAGE_WEBHOOK_SECRET>`
+The process listens on `PORT` and routes `POST /webhooks/imessage` to the plug.
 
-Success: `202` with `{id, thread_id, text, direction}`.
+Headers (Standard Webhooks): `webhook-id`, `webhook-timestamp` (unix seconds, within 5 minutes), `webhook-signature` (`v1,<base64>`). Signed content is `{webhook-id}.{webhook-timestamp}.{raw body}`. A legacy `x-webhook-signature` (`sha256=<hex>` HMAC-SHA256 of the raw body) is also accepted. Missing or invalid signatures return `401`.
 
-Mount the plug in your HTTP router (Bandit/Cowboy not bundled in this pilot):
+`message.received` envelopes (`webhook_version` `2026-02-03` and `2025-01-01`) are accepted. Other event types, outbound, and `is_from_me` are acknowledged and do not start an agent. A repeated event id or message id inside 30 minutes does not start a second agent.
 
-```elixir
-forward "/webhooks/imessage", to: Luminite.Channel.IMessage.Webhook
-```
+Success for a new inbound message: `202` with `{id, thread_id, text, direction}`. Senders not listed in `LUMINITE_ALLOWED_SENDERS` get `403` and no agent.
 
 ## Domain
 
