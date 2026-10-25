@@ -142,7 +142,7 @@ defmodule Luminite.Channel.IMessage.Webhook do
   defp permit(message) do
     from = message.provider_refs[:from]
 
-    case Application.get_env(:luminite, :allowed_senders, :open) do
+    case Application.get_env(:luminite, :allowed_senders, :closed) do
       :open ->
         :ok
 

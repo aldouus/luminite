@@ -7,13 +7,12 @@ defmodule Luminite.Channel.IMessage.Signature do
   def verify(raw, headers, secret, now \\ System.system_time(:second))
       when is_binary(raw) and is_binary(secret) and is_list(headers) do
     id = header(headers, "webhook-id")
-    ts = header(headers, "webhook-timestamp") || header(headers, "x-webhook-timestamp")
+    ts = header(headers, "webhook-timestamp")
     signature = header(headers, "webhook-signature")
-    legacy = header(headers, "x-webhook-signature")
 
     with {:ok, ts_int} <- parse_ts(ts),
          true <- abs(now - ts_int) <= @skew_seconds,
-         true <- standard?(id, ts, raw, signature, secret) or legacy?(raw, legacy, secret) do
+         true <- standard?(id, ts, raw, signature, secret) do
       :ok
     else
       _ -> :error
@@ -37,22 +36,6 @@ defmodule Luminite.Channel.IMessage.Signature do
   end
 
   defp standard?(_, _, _, _, _), do: false
-
-  defp legacy?(raw, signature, secret) when is_binary(signature) do
-    hex =
-      :crypto.mac(:hmac, :sha256, hmac_key(secret), raw)
-      |> Base.encode16(case: :lower)
-
-    presented =
-      signature
-      |> String.trim()
-      |> String.downcase()
-      |> String.replace_prefix("sha256=", "")
-
-    same?(presented, hex)
-  end
-
-  defp legacy?(_, _, _), do: false
 
   defp hmac_key(secret) do
     raw = String.replace_prefix(secret, "whsec_", "")

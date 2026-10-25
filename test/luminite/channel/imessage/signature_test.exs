@@ -62,12 +62,12 @@ defmodule Luminite.Channel.IMessage.SignatureTest do
              )
   end
 
-  test "accepts a legacy hmac of the raw body" do
+  test "rejects a legacy body-only hmac" do
     now = 1_700_000_000
     ts = Integer.to_string(now)
     hex = :crypto.mac(:hmac, :sha256, @secret, @raw) |> Base.encode16(case: :lower)
 
-    assert :ok ==
+    assert :error ==
              Signature.verify(
                @raw,
                [{"webhook-timestamp", ts}, {"x-webhook-signature", "sha256=" <> hex}],
@@ -76,13 +76,19 @@ defmodule Luminite.Channel.IMessage.SignatureTest do
              )
   end
 
-  test "claim_all dedupes an id until it expires" do
-    name = :"seen_#{System.unique_integer([:positive])}"
-    start_supervised!({Seen, name: name, ttl_ms: 50})
+  test "a claimed id is still a duplicate after the store restarts" do
+    path =
+      Path.join(System.tmp_dir!(), "luminite-seen-#{System.unique_integer([:positive])}.dets")
 
-    assert :new == Seen.claim_all(["evt_1"], name)
-    assert :duplicate == Seen.claim_all(["evt_1"], name)
-    Process.sleep(60)
-    assert :new == Seen.claim_all(["evt_1"], name)
+    name = :"seen_#{System.unique_integer([:positive])}"
+    opts = [name: name, path: path, table: name, ttl_ms: 60_000]
+
+    start_supervised!({Seen, opts})
+    assert :new == Seen.claim_all(["evt_restart"], name)
+    stop_supervised!(Seen)
+
+    start_supervised!({Seen, opts})
+    assert :duplicate == Seen.claim_all(["evt_restart"], name)
+    File.rm(path)
   end
 end

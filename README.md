@@ -58,7 +58,7 @@ Config is loaded from `config/runtime.exs` outside test. Tests use fakes (`Lumin
 
 The process listens on `PORT` and routes `POST /webhooks/imessage` to the plug.
 
-Headers (Standard Webhooks): `webhook-id`, `webhook-timestamp` (unix seconds, within 5 minutes), `webhook-signature` (`v1,<base64>`). Signed content is `{webhook-id}.{webhook-timestamp}.{raw body}`. A legacy `x-webhook-signature` (`sha256=<hex>` HMAC-SHA256 of the raw body) is also accepted. Missing or invalid signatures return `401`.
+Headers (Standard Webhooks): `webhook-id`, `webhook-timestamp` (unix seconds, within 5 minutes), `webhook-signature` (`v1,<base64>`). Signed content is `{webhook-id}.{webhook-timestamp}.{raw body}`. Missing or invalid signatures return `401`. Seen event and message ids are stored on disk for 30 minutes and survive a restart.
 
 `message.received` envelopes (`webhook_version` `2026-02-03` and `2025-01-01`) are accepted. Other event types, outbound, and `is_from_me` are acknowledged and do not start an agent. A repeated event id or message id inside 30 minutes does not start a second agent.
 
