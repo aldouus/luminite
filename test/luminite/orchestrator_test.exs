@@ -76,6 +76,134 @@ defmodule Luminite.OrchestratorTest do
     def latest_run(_), do: {:error, :not_found}
   end
 
+  defmodule QueuedAfterIdleCursor do
+    def start_agent(opts) do
+      {:ok,
+       %{
+         agent_id: "bc-q",
+         run: %AgentRun{
+           id: "run-q",
+           cursor_agent_id: "bc-q",
+           prompt: opts[:prompt],
+           status: :finished,
+           result_summary: "queued start"
+         }
+       }}
+    end
+
+    def get_status(_agent, "run-q") do
+      {:ok,
+       %AgentRun{
+         id: "run-q",
+         cursor_agent_id: "bc-q",
+         prompt: "",
+         status: :finished,
+         result_summary: "queued start"
+       }}
+    end
+
+    def get_status(_agent, "run-q2") do
+      {:ok,
+       %AgentRun{
+         id: "run-q2",
+         cursor_agent_id: "bc-q",
+         prompt: "",
+         status: :finished,
+         result_summary: "queued polled"
+       }}
+    end
+
+    def send_followup(_agent, _prompt, _opts) do
+      Process.put(:saw_queued_followup, true)
+      {:ok, :queued}
+    end
+
+    def latest_run(_agent) do
+      if Process.get(:saw_queued_followup) do
+        {:ok,
+         %AgentRun{
+           id: "run-q2",
+           cursor_agent_id: "bc-q",
+           prompt: "",
+           status: :running
+         }}
+      else
+        {:ok,
+         %AgentRun{
+           id: "run-q",
+           cursor_agent_id: "bc-q",
+           prompt: "",
+           status: :finished,
+           result_summary: "queued start"
+         }}
+      end
+    end
+  end
+
+  defmodule SteerNilAfterIdleCursor do
+    def start_agent(opts) do
+      {:ok,
+       %{
+         agent_id: "bc-s",
+         run: %AgentRun{
+           id: "run-s",
+           cursor_agent_id: "bc-s",
+           prompt: opts[:prompt],
+           status: :finished,
+           result_summary: "steer start"
+         }
+       }}
+    end
+
+    def get_status(_agent, "run-s") do
+      {:ok,
+       %AgentRun{
+         id: "run-s",
+         cursor_agent_id: "bc-s",
+         prompt: "",
+         status: :finished,
+         result_summary: "steer start"
+       }}
+    end
+
+    def get_status(_agent, "run-s2") do
+      {:ok,
+       %AgentRun{
+         id: "run-s2",
+         cursor_agent_id: "bc-s",
+         prompt: "",
+         status: :finished,
+         result_summary: "steer polled"
+       }}
+    end
+
+    def send_followup(_agent, _prompt, _opts) do
+      Process.put(:saw_steer_followup, true)
+      {:ok, {:steered, nil}}
+    end
+
+    def latest_run(_agent) do
+      if Process.get(:saw_steer_followup) do
+        {:ok,
+         %AgentRun{
+           id: "run-s2",
+           cursor_agent_id: "bc-s",
+           prompt: "",
+           status: :running
+         }}
+      else
+        {:ok,
+         %AgentRun{
+           id: "run-s",
+           cursor_agent_id: "bc-s",
+           prompt: "",
+           status: :finished,
+           result_summary: "steer start"
+         }}
+      end
+    end
+  end
+
   setup do
     FakeChannel.reset()
     FakeCursor.reset()
@@ -250,5 +378,61 @@ defmodule Luminite.OrchestratorTest do
     session = Orchestrator.get_session("chat-idle-busy", orch2)
     assert session.status == :idle
     assert session.current_run_id == nil
+
+    assert_followup_polls(
+      :luminite_orch_queued,
+      QueuedAfterIdleCursor,
+      "chat-queued",
+      "queued polled"
+    )
+
+    assert_followup_polls(
+      :luminite_orch_steer_nil,
+      SteerNilAfterIdleCursor,
+      "chat-steer",
+      "steer polled"
+    )
+  end
+
+  defp assert_followup_polls(name, cursor, thread_id, reply) do
+    {:ok, orch} =
+      start_supervised(
+        {Orchestrator, name: name, channel: FakeChannel, cursor: cursor, poll_interval_ms: 5}
+      )
+
+    :ok =
+      Orchestrator.handle_inbound(
+        Message.new(
+          id: thread_id <> "-1",
+          direction: :inbound,
+          thread_id: thread_id,
+          text: "start",
+          inserted_at: DateTime.utc_now() |> DateTime.truncate(:second)
+        ),
+        orch
+      )
+
+    assert :ok = Orchestrator.await_idle(thread_id, 2_000, orch)
+    session = Orchestrator.get_session(thread_id, orch)
+    assert session.status == :awaiting_user
+    assert session.current_run_id == nil
+
+    :ok =
+      Orchestrator.handle_inbound(
+        Message.new(
+          id: thread_id <> "-2",
+          direction: :inbound,
+          thread_id: thread_id,
+          text: "follow",
+          inserted_at: DateTime.utc_now() |> DateTime.truncate(:second)
+        ),
+        orch
+      )
+
+    assert :ok = Orchestrator.await_idle(thread_id, 2_000, orch)
+    session = Orchestrator.get_session(thread_id, orch)
+    assert session.status == :awaiting_user
+    assert session.current_run_id == nil
+    assert Enum.any?(FakeChannel.outbound(), &(&1.thread_id == thread_id and &1.text == reply))
   end
 end

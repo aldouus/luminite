@@ -199,10 +199,10 @@ defmodule Luminite.Orchestrator do
         {:ok, Session.attach_run(session, agent_id, run.id), run}
 
       {:ok, {:steered, run_id}} ->
-        steered(session, agent_id, run_id)
+        steered(session, agent_id, run_id, state)
 
       {:ok, :queued} ->
-        {:ok, Session.mark_queued(session), :keep_poll}
+        poll_or_idle(Session.mark_queued(session), agent_id, state)
 
       {:error, {:http_error, 409, _body}} ->
         handle_busy(session, message, state)
@@ -228,15 +228,33 @@ defmodule Luminite.Orchestrator do
     end
   end
 
-  defp steered(session, agent_id, run_id) do
+  defp steered(session, agent_id, run_id, state) do
     previous = session.current_run_id
-    session = Session.mark_steered(session, run_id)
 
     if is_binary(run_id) and run_id != "" and run_id != previous do
+      session = Session.mark_steered(session, run_id)
+
       {:ok, Session.attach_run(session, agent_id, run_id),
        %AgentRun{id: run_id, cursor_agent_id: agent_id, prompt: "", status: :running}}
     else
-      {:ok, session, :keep_poll}
+      poll_or_idle(Session.mark_steered(session, run_id), agent_id, state)
+    end
+  end
+
+  defp poll_or_idle(session, agent_id, state) do
+    cond do
+      Session.polling?(session) ->
+        {:ok, session, :keep_poll}
+
+      true ->
+        case state.cursor.latest_run(agent_id) do
+          {:ok, %AgentRun{id: id} = run} when is_binary(id) and id != "" ->
+            {:ok, Session.attach_run(session, agent_id, id), run}
+
+          other ->
+            notify_error(state, session.thread_id, "start", error_reason(other))
+            {:ok, Session.idle(%{session | cursor_agent_id: agent_id}), :keep_poll}
+        end
     end
   end
 
@@ -342,6 +360,9 @@ defmodule Luminite.Orchestrator do
 
   defp status_code({:http_error, status, _}), do: status
   defp status_code(_), do: 0
+
+  defp error_reason({:error, reason}), do: reason
+  defp error_reason(other), do: other
 
   defp schedule_poll(state, thread_id, run_id, agent_id) do
     Process.send_after(self(), {:poll, thread_id, run_id, agent_id}, state.poll_interval_ms)
