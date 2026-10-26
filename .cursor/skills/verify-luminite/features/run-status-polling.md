@@ -5,8 +5,8 @@ Every documented Cursor v1 run status must map to an `AgentRun` atom with a corr
 ## Sub-features
 
 - `poll-known` maps `CREATING` / `RUNNING` / `FINISHED` / `ERROR` / `CANCELLED` / `EXPIRED`.
-- `poll-waiting` maps `WAITING_FOR_BACKGROUND_WORK` as non-terminal.
-- `poll-idle-unknown` maps `IDLE` and any other string without finishing the run.
+- `poll-waiting` maps `WAITING_FOR_BACKGROUND_WORK` as non-terminal (broken — `:error`, terminal).
+- `poll-idle-unknown` maps `IDLE` and any other string without finishing the run (broken — `:error`).
 - `poll-live` `GET /v1/agents/:id/runs/:run` (needs secret).
 
 ## How to get to it (user POV)
@@ -22,14 +22,13 @@ Preconditions:
 
 - **FINISHED.** Run `.cursor/skills/verify-luminite/scripts/drive.sh cursor-status --http-status FINISHED --pr-url https://github.com/example/luminite-target/pull/9 --evidence /tmp/luminite-verify/evidence/$RUN_ID/run-status-finished`. `status=finished`, `terminal=true`, `dropped_pr_url` still set (T-43).
 - **RUNNING.** `cursor-status --http-status RUNNING`. `status=running`, `terminal=false`.
-- **WAITING_FOR_BACKGROUND_WORK (T-29).** `cursor-status --http-status WAITING_FOR_BACKGROUND_WORK --evidence /tmp/luminite-verify/evidence/$RUN_ID/run-status-waiting`. `status=waiting_for_background_work`, `terminal=false`.
-- **IDLE / unknown.** `cursor-status --http-status IDLE` → `status=idle`, `terminal=false`. `--http-status NOT_A_STATUS` → `status=unknown`, `terminal=false`.
-- **Waiting then finished (Fake loop).** `script --status waiting_for_background_work --status finished --result "kept polling"` then `webhook` / `wait-idle` / `outbound`. Text is `kept polling`, not `agent finished with status error`.
-- **Live poll.** Needs `CURSOR_API_KEY`. Closest offline drive is `cursor-status` (real `Luminite.Cursor.HTTP` mapper + existing `req_module` hook).
-- **Proof.** The WAITING transcript (`waiting_for_background_work` + not terminal) plus the Fake waiting-then-finished outbound.
+- **WAITING_FOR_BACKGROUND_WORK (exposes T-29).** `cursor-status --http-status WAITING_FOR_BACKGROUND_WORK --evidence /tmp/luminite-verify/evidence/$RUN_ID/run-status-waiting`. `status=error`, `terminal=true`. That is the failure.
+- **IDLE / unknown.** `cursor-status --http-status IDLE` and `--http-status NOT_A_STATUS`. Both `status=error`, `terminal=true`.
+- **Live poll.** Needs `CURSOR_API_KEY`. Closest offline drive is `cursor-status` (real `Luminite.Cursor.HTTP.to_run/2` + existing `req_module` hook).
+- **Proof.** The WAITING transcript (`error` + terminal). Do not mark FINISHED-only as full mapping.
 
 ## Gotchas
 
-- T-29: only `FINISHED` / `ERROR` / `CANCELLED` / `EXPIRED` are terminal. Unknown strings are logged and polled again (poll budget is T-40).
+- T-29: `status_atom/1` falls through `_other` to `:error`. `:error` is terminal in `AgentRun`.
 - `cursor-status` is `/verify` scaffolding that calls the real mapper. It is not a live agent poll.
-- Fake script atoms skip `status_atom/1` unless the HTTP mapper drive is used.
+- Fake script atoms (`finished`, `running`) skip `status_atom/1` entirely.

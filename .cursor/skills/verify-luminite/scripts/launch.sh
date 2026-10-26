@@ -39,7 +39,6 @@ export IMESSAGE_WEBHOOK_SECRET="${SECRET}"
 export LUMINITE_PORT="${PORT}"
 export LUMINITE_READY_FILE="${RUN_DIR}/ready"
 export LUMINITE_CURSOR_CLIENT="${LUMINITE_CURSOR_CLIENT:-fake}"
-export LUMINITE_CHANNEL="${LUMINITE_CHANNEL:-fake}"
 
 setsid nohup mix run --no-halt .cursor/skills/verify-luminite/scripts/server.exs \
   >>"${RUN_DIR}/server.log" 2>&1 < /dev/null &
