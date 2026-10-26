@@ -1,0 +1,4 @@
+{
+  "name": "Luminite",
+  "install": "bash .cursor/install.sh"
+}
