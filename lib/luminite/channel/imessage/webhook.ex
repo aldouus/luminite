@@ -1,8 +1,8 @@
 defmodule Luminite.Channel.IMessage.Webhook do
   @moduledoc """
-  Plug endpoint for Linq-class iMessage inbound webhooks.
+  Plug endpoint for Linq iMessage inbound webhooks.
 
-  Expects header `x-imessage-webhook-secret` matching `IMESSAGE_WEBHOOK_SECRET`.
+  Verifies a Linq signature over the raw body with `IMESSAGE_WEBHOOK_SECRET`.
   """
 
   @behaviour Plug
@@ -10,10 +10,12 @@ defmodule Luminite.Channel.IMessage.Webhook do
 
   import Plug.Conn
 
+  require Logger
+
+  alias Luminite.Channel.IMessage.Signature
+  alias Luminite.Ingress.Seen
   alias Luminite.Message
   alias Luminite.Orchestrator
-
-  @secret_header "x-imessage-webhook-secret"
 
   @impl Plug
   def init(opts), do: opts
@@ -61,63 +63,63 @@ defmodule Luminite.Channel.IMessage.Webhook do
   @impl Luminite.Channel
   def parse_inbound(payload), do: normalize(payload)
 
-  @doc """
-  Normalize Linq-class webhook JSON into `%Luminite.Message{}`.
-
-  Accepted shape:
-
-      %{
-        "id" => "msg_...",
-        "chat_id" => "chat_...",
-        "text" => "hello",
-        "from" => "+15551234567",          # optional
-        "timestamp" => "2026-10-06T12:00:00Z",  # optional ISO8601
-        "attachments" => [                 # optional
-          %{"url" => "https://...", "content_type" => "image/png"}
-        ]
-      }
-  """
-  @spec normalize(map()) :: {:ok, Message.t()} | {:error, term()}
+  @spec normalize(map()) :: {:ok, Message.t()} | {:ignore, atom()} | {:error, term()}
   def normalize(payload) when is_map(payload) do
-    with {:ok, id} <- fetch_string(payload, "id"),
-         {:ok, thread_id} <- fetch_string(payload, "chat_id"),
-         {:ok, text} <- fetch_string(payload, "text") do
-      {:ok,
-       Message.new(
-         id: id,
-         direction: :inbound,
-         thread_id: thread_id,
-         text: text,
-         media: normalize_media(Map.get(payload, "attachments", [])),
-         provider_refs: provider_refs(payload),
-         inserted_at: parse_timestamp(Map.get(payload, "timestamp"))
-       )}
+    cond do
+      is_binary(payload["event_type"]) -> normalize_event(payload)
+      payload["is_from_me"] == true -> {:ignore, :outbound}
+      true -> normalize_readme(payload)
     end
   end
 
   def normalize(_), do: {:error, :invalid_payload}
 
   defp verify_and_handle(conn, secret, orchestrator) do
-    provided = conn |> get_req_header(@secret_header) |> List.first()
-
     cond do
       is_nil(secret) or secret == "" ->
         send_json(conn, 500, %{error: "webhook_secret_not_configured"})
 
-      not secure_compare(provided, secret) ->
-        send_json(conn, 401, %{error: "unauthorized"})
-
       true ->
-        handle_body(conn, orchestrator)
+        case read_raw(conn) do
+          {:ok, raw, conn} ->
+            if Signature.verify(raw, conn.req_headers, secret) == :ok do
+              handle_raw(conn, raw, orchestrator)
+            else
+              send_json(conn, 401, %{error: "unauthorized"})
+            end
+
+          {:error, _reason, conn} ->
+            send_json(conn, 400, %{error: "invalid_json"})
+        end
     end
   end
 
-  defp handle_body(conn, orchestrator) do
-    case read_json_body(conn) do
-      {:ok, body, conn} ->
+  defp handle_raw(conn, raw, orchestrator) do
+    case decode_body(raw) do
+      {:ok, body} ->
         case normalize(body) do
           {:ok, message} ->
+            accept(conn, body, message, orchestrator)
+
+          {:ignore, _} ->
+            send_json(conn, 200, %{status: "ignored"})
+
+          {:error, reason} ->
+            send_json(conn, 422, %{error: "invalid_payload", reason: inspect(reason)})
+        end
+
+      :error ->
+        send_json(conn, 400, %{error: "invalid_json"})
+    end
+  end
+
+  defp accept(conn, body, message, orchestrator) do
+    case permit(message) do
+      :ok ->
+        case Seen.claim_all(dedupe_ids(conn, body, message)) do
+          :new ->
             :ok = orchestrator.handle_inbound(message)
+            Logger.info("ingress accepted id=#{message.id}")
 
             send_json(conn, 202, %{
               id: message.id,
@@ -126,33 +128,165 @@ defmodule Luminite.Channel.IMessage.Webhook do
               direction: message.direction
             })
 
-          {:error, reason} ->
-            send_json(conn, 422, %{error: "invalid_payload", reason: inspect(reason)})
+          :duplicate ->
+            Logger.info("ingress duplicate id=#{message.id}")
+            send_json(conn, 200, %{status: "duplicate"})
         end
 
-      {:error, _reason, conn} ->
-        send_json(conn, 400, %{error: "invalid_json"})
+      :deny ->
+        Logger.info("ingress denied")
+        send_json(conn, 403, %{error: "forbidden"})
     end
   end
 
-  defp read_json_body(conn) do
+  defp permit(message) do
+    from = message.provider_refs[:from]
+
+    case Application.get_env(:luminite, :allowed_senders, :closed) do
+      :open ->
+        :ok
+
+      :closed ->
+        :deny
+
+      list when is_list(list) ->
+        if is_binary(from) and from in list, do: :ok, else: :deny
+    end
+  end
+
+  defp dedupe_ids(conn, body, message) do
+    [
+      header(conn, "webhook-id"),
+      body["event_id"],
+      message.id
+    ]
+  end
+
+  defp read_raw(conn) do
     case Plug.Conn.read_body(conn) do
-      {:ok, raw, conn} when raw == "" ->
-        {:ok, %{}, conn}
-
-      {:ok, raw, conn} ->
-        case Jason.decode(raw) do
-          {:ok, map} when is_map(map) -> {:ok, map, conn}
-          _ -> {:error, :invalid_json, conn}
-        end
-
-      {:more, _, conn} ->
-        {:error, :too_large, conn}
-
-      {:error, reason} ->
-        {:error, reason, conn}
+      {:ok, raw, conn} -> {:ok, raw, conn}
+      {:more, _, conn} -> {:error, :too_large, conn}
+      {:error, reason} -> {:error, reason, conn}
     end
   end
+
+  defp decode_body(""), do: {:ok, %{}}
+
+  defp decode_body(raw) do
+    case Jason.decode(raw) do
+      {:ok, map} when is_map(map) -> {:ok, map}
+      _ -> :error
+    end
+  end
+
+  defp normalize_readme(payload) do
+    with {:ok, id} <- fetch_string(payload, "id"),
+         {:ok, thread_id} <- fetch_string(payload, "chat_id"),
+         {:ok, text} <- fetch_string(payload, "text") do
+      {:ok,
+       message(
+         id,
+         thread_id,
+         text,
+         Map.get(payload, "from"),
+         normalize_media(Map.get(payload, "attachments", [])),
+         Map.get(payload, "timestamp")
+       )}
+    end
+  end
+
+  defp normalize_event(%{"event_type" => "message.received", "data" => data}) when is_map(data) do
+    if outbound?(data) do
+      {:ignore, :outbound}
+    else
+      build_received(data)
+    end
+  end
+
+  defp normalize_event(%{"event_type" => type}) when is_binary(type), do: {:ignore, :not_inbound}
+  defp normalize_event(_), do: {:error, :invalid_payload}
+
+  defp build_received(data) do
+    cond do
+      is_map(data["chat"]) and is_list(data["parts"]) ->
+        with {:ok, id} <- fetch_string(data, "id"),
+             {:ok, thread_id} <- fetch_string(data["chat"], "id"),
+             {:ok, text} <- text_parts(data["parts"]) do
+          {:ok,
+           message(
+             id,
+             thread_id,
+             text,
+             get_in(data, ["sender_handle", "handle"]),
+             media_parts(data["parts"]),
+             data["sent_at"]
+           )}
+        end
+
+      is_map(data["message"]) ->
+        message_body = data["message"]
+
+        with {:ok, id} <- fetch_string(message_body, "id"),
+             {:ok, thread_id} <- fetch_string(data, "chat_id"),
+             {:ok, text} <- text_parts(Map.get(message_body, "parts", [])) do
+          {:ok,
+           message(
+             id,
+             thread_id,
+             text,
+             Map.get(data, "from") || get_in(data, ["from_handle", "handle"]),
+             media_parts(Map.get(message_body, "parts", [])),
+             message_body["sent_at"]
+           )}
+        end
+
+      true ->
+        {:error, :invalid_payload}
+    end
+  end
+
+  defp outbound?(data) do
+    data["direction"] == "outbound" or data["is_from_me"] == true or
+      get_in(data, ["sender_handle", "is_me"]) == true
+  end
+
+  defp message(id, thread_id, text, from, media, timestamp) do
+    Message.new(
+      id: id,
+      direction: :inbound,
+      thread_id: thread_id,
+      text: text,
+      media: media,
+      provider_refs: provider_refs(from, id),
+      inserted_at: parse_timestamp(timestamp)
+    )
+  end
+
+  defp text_parts(parts) when is_list(parts) do
+    text =
+      parts
+      |> Enum.flat_map(fn
+        %{"type" => "text", "value" => value} when is_binary(value) and value != "" -> [value]
+        _ -> []
+      end)
+      |> Enum.join("\n")
+
+    if text == "", do: {:error, {:missing, "text"}}, else: {:ok, text}
+  end
+
+  defp text_parts(_), do: {:error, {:missing, "text"}}
+
+  defp media_parts(parts) when is_list(parts) do
+    Enum.flat_map(parts, fn
+      %{"type" => "media", "url" => url} = item when is_binary(url) ->
+        [%{url: url, content_type: Map.get(item, "mime_type")}]
+
+      _ ->
+        []
+    end)
+  end
+
+  defp media_parts(_), do: []
 
   defp send_json(conn, status, body) do
     conn
@@ -179,10 +313,14 @@ defmodule Luminite.Channel.IMessage.Webhook do
 
   defp normalize_media(_), do: []
 
-  defp provider_refs(payload) do
+  defp provider_refs(from, id) do
     %{}
-    |> maybe_put(:from, Map.get(payload, "from"))
-    |> maybe_put(:provider_message_id, Map.get(payload, "id"))
+    |> maybe_put(:from, from)
+    |> maybe_put(:provider_message_id, id)
+  end
+
+  defp header(conn, name) do
+    conn |> get_req_header(name) |> List.first()
   end
 
   defp maybe_put(map, _key, nil), do: map
@@ -233,11 +371,5 @@ defmodule Luminite.Channel.IMessage.Webhook do
 
   defp configured_secret do
     Application.get_env(:luminite, :imessage_webhook_secret)
-  end
-
-  defp secure_compare(nil, _), do: false
-
-  defp secure_compare(a, b) when is_binary(a) and is_binary(b) do
-    Plug.Crypto.secure_compare(a, b)
   end
 end
