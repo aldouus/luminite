@@ -29,8 +29,33 @@ defmodule Luminite.Channel.IMessage.Webhook do
   end
 
   @impl Luminite.Channel
-  def send_message(_thread_id, _text) do
-    {:error, :egress_not_configured}
+  def send_message(thread_id, text, opts \\ [])
+      when is_binary(thread_id) and is_binary(text) do
+    run_id = Keyword.get(opts, :run_id)
+
+    body = %{
+      message: %{
+        parts: [%{type: "text", value: text}],
+        idempotency_key: idempotency_key(run_id)
+      }
+    }
+
+    path = "/v3/chats/#{URI.encode(thread_id)}/messages"
+
+    case request(:post, path, json: body) do
+      {:ok, _response} ->
+        {:ok,
+         Message.new(
+           id: "out-" <> Integer.to_string(System.unique_integer([:positive])),
+           direction: :outbound,
+           thread_id: thread_id,
+           text: text,
+           inserted_at: DateTime.utc_now() |> DateTime.truncate(:second)
+         )}
+
+      {:error, _} = error ->
+        error
+    end
   end
 
   @impl Luminite.Channel
@@ -174,6 +199,37 @@ defmodule Luminite.Channel.IMessage.Webhook do
   end
 
   defp parse_timestamp(_), do: DateTime.utc_now() |> DateTime.truncate(:second)
+
+  defp idempotency_key(run_id) when is_binary(run_id) and run_id != "", do: run_id
+  defp idempotency_key(_), do: "luminite"
+
+  defp request(method, path, opts) do
+    api_key = Application.get_env(:luminite, :linq_api_key)
+
+    if is_binary(api_key) and api_key != "" do
+      base = Application.get_env(:luminite, :linq_api_base, "https://api.linqapp.com/api/partner")
+      req = Application.get_env(:luminite, :req_module, Req)
+
+      case req.request(
+             [
+               method: method,
+               url: base <> path,
+               auth: {:bearer, api_key}
+             ] ++ opts
+           ) do
+        {:ok, %{status: status, body: body}} when status in 200..299 ->
+          {:ok, body}
+
+        {:ok, %{status: status, body: body}} ->
+          {:error, {:http_error, status, body}}
+
+        {:error, reason} ->
+          {:error, reason}
+      end
+    else
+      {:error, :linq_api_key_missing}
+    end
+  end
 
   defp configured_secret do
     Application.get_env(:luminite, :imessage_webhook_secret)

@@ -5,6 +5,8 @@ defmodule Luminite.Cursor.HTTP do
 
   @behaviour Luminite.Cursor.Client
 
+  require Logger
+
   alias Luminite.AgentRun
 
   @impl true
@@ -39,11 +41,39 @@ defmodule Luminite.Cursor.HTTP do
   end
 
   @impl true
-  def send_followup(agent_id, prompt) do
+  def send_followup(agent_id, prompt, opts \\ []) do
     body = %{prompt: %{text: prompt}}
 
+    body =
+      case Keyword.get(opts, :delivery) do
+        nil -> body
+        delivery -> Map.put(body, :delivery, delivery)
+      end
+
     case request(:post, "/v1/agents/#{agent_id}/runs", json: body) do
-      {:ok, %{"run" => run}} -> {:ok, to_run(run, prompt)}
+      {:ok, %{"run" => run}} ->
+        {:ok, to_run(run, prompt)}
+
+      {:ok, %{"delivery" => "queued"}} ->
+        {:ok, :queued}
+
+      {:ok, %{"delivery" => "steered"} = body} ->
+        {:ok, {:steered, body["runId"] || body["run_id"]}}
+
+      {:ok, other} ->
+        {:error, {:unexpected_response, other}}
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  @impl true
+  def latest_run(agent_id) do
+    case request(:get, "/v1/agents/#{agent_id}/runs", params: [limit: 1]) do
+      {:ok, %{"items" => [run | _]}} when is_map(run) -> {:ok, to_run(run, "")}
+      {:ok, %{"runs" => [run | _]}} when is_map(run) -> {:ok, to_run(run, "")}
+      {:ok, [run | _]} when is_map(run) -> {:ok, to_run(run, "")}
       {:ok, other} -> {:error, {:unexpected_response, other}}
       {:error, _} = error -> error
     end
@@ -84,9 +114,15 @@ defmodule Luminite.Cursor.HTTP do
 
   defp status_atom("CREATING"), do: :creating
   defp status_atom("RUNNING"), do: :running
+  defp status_atom("WAITING_FOR_BACKGROUND_WORK"), do: :waiting_for_background_work
+  defp status_atom("IDLE"), do: :idle
   defp status_atom("FINISHED"), do: :finished
   defp status_atom("ERROR"), do: :error
   defp status_atom("CANCELLED"), do: :cancelled
   defp status_atom("EXPIRED"), do: :expired
-  defp status_atom(_other), do: :error
+
+  defp status_atom(_other) do
+    Logger.warning("luminite unknown cursor run status")
+    :unknown
+  end
 end

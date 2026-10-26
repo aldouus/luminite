@@ -60,7 +60,10 @@ defmodule Luminite.Cursor.HTTPTest do
 
     assert_received {:req, opts}
     assert opts[:auth] == {:basic, "test-cursor-key:"}
-    assert opts[:json][:repos] == [%{url: "https://github.com/example/luminite-target", startingRef: "main"}]
+
+    assert opts[:json][:repos] == [
+             %{url: "https://github.com/example/luminite-target", startingRef: "main"}
+           ]
 
     assert {:ok, finished} = HTTP.get_status("bc-1", "run-1")
     assert finished.status == :finished

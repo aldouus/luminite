@@ -8,7 +8,10 @@ defmodule Luminite.Cursor.Fake do
   alias Luminite.AgentRun
 
   def start_link(_opts \\ []) do
-    Agent.start_link(fn -> %{seq: 0, runs: %{}, scripts: %{}} end, name: __MODULE__)
+    Agent.start_link(
+      fn -> %{seq: 0, runs: %{}, scripts: %{}, latest: %{}, next_followups: []} end,
+      name: __MODULE__
+    )
   end
 
   @doc """
@@ -39,6 +42,7 @@ defmodule Luminite.Cursor.Fake do
       state =
         state
         |> put_in([:runs, {agent_id, run_id}], %{run: run, script: script, idx: 0})
+        |> put_in([:latest, agent_id], run_id)
         |> Map.delete(:pending_script)
 
       {{:ok, %{agent_id: agent_id, run: run}}, state}
@@ -66,27 +70,74 @@ defmodule Luminite.Cursor.Fake do
   end
 
   @impl true
-  def send_followup(agent_id, prompt) do
+  def send_followup(agent_id, prompt, _opts \\ []) do
     ensure_started()
 
     Agent.get_and_update(__MODULE__, fn state ->
-      {_agent_id, run_id, state} = next_ids(state, agent_id)
-      script = Map.get(state, :pending_script, [{:finished, "fake followup done"}])
-      run = %AgentRun{id: run_id, cursor_agent_id: agent_id, prompt: prompt, status: :creating}
+      case Map.get(state, :next_followups, []) do
+        [reason | rest] ->
+          {{:error, reason}, Map.put(state, :next_followups, rest)}
 
-      state =
-        state
-        |> put_in([:runs, {agent_id, run_id}], %{run: run, script: script, idx: 0})
-        |> Map.delete(:pending_script)
+        _ ->
+          {_agent_id, run_id, state} = next_ids(state, agent_id)
+          script = Map.get(state, :pending_script, [{:finished, "fake followup done"}])
 
-      {{:ok, run}, state}
+          run = %AgentRun{
+            id: run_id,
+            cursor_agent_id: agent_id,
+            prompt: prompt,
+            status: :creating
+          }
+
+          state =
+            state
+            |> put_in([:runs, {agent_id, run_id}], %{run: run, script: script, idx: 0})
+            |> put_in([:latest, agent_id], run_id)
+            |> Map.delete(:pending_script)
+
+          {{:ok, run}, state}
+      end
+    end)
+  end
+
+  @impl true
+  def latest_run(agent_id) do
+    ensure_started()
+
+    Agent.get(__MODULE__, fn state ->
+      case Map.get(state.latest, agent_id) do
+        nil ->
+          {:error, :not_found}
+
+        run_id ->
+          case Map.get(state.runs, {agent_id, run_id}) do
+            nil ->
+              {:error, :not_found}
+
+            entry ->
+              {status, summary} = Enum.at(entry.script, entry.idx) || List.last(entry.script)
+              {:ok, %{entry.run | status: status, result_summary: summary}}
+          end
+      end
+    end)
+  end
+
+  @spec fail_next_followup(term()) :: :ok
+  def fail_next_followup(reason) do
+    ensure_started()
+
+    Agent.update(__MODULE__, fn state ->
+      Map.update(state, :next_followups, [reason], &(&1 ++ [reason]))
     end)
   end
 
   @spec reset() :: :ok
   def reset do
     ensure_started()
-    Agent.update(__MODULE__, fn _ -> %{seq: 0, runs: %{}, scripts: %{}} end)
+
+    Agent.update(__MODULE__, fn _ ->
+      %{seq: 0, runs: %{}, scripts: %{}, latest: %{}, next_followups: []}
+    end)
   end
 
   defp next_ids(state, agent_id \\ nil) do
